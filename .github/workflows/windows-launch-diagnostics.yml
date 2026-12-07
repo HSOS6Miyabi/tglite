@@ -13,7 +13,7 @@ permissions:
 jobs:
   inspect:
     runs-on: windows-2025
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - name: Download released Windows package
         shell: pwsh
@@ -105,6 +105,45 @@ jobs:
           else {
             throw "The packaged process exited during the startup check ($exitCode)."
           }
+
+      - name: Inspect the crash dump
+        if: always()
+        timeout-minutes: 4
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dumps = @(Get-ChildItem diagnostics/dumps -Filter '*.dmp' -File -ErrorAction SilentlyContinue)
+          if ($dumps.Count -eq 0) {
+            Write-Host 'No crash dump was captured.'
+            exit 0
+          }
+          $debugger = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\Debuggers\x64\cdb.exe'
+          if (-not (Test-Path -LiteralPath $debugger)) {
+            throw 'Windows SDK x64 debugger was not found.'
+          }
+          $symbolDir = Join-Path $env:RUNNER_TEMP 'tglite-debug-symbols'
+          New-Item -Path $symbolDir -ItemType Directory -Force | Out-Null
+          $app = Get-AppxPackage -Name HSOS6Miyabi.TGLite | Select-Object -First 1
+          $imagePath = "$($app.InstallLocation);$env:WINDIR\System32"
+          $log = Join-Path $PWD 'diagnostics/debugger-stack.txt'
+          & $debugger -z $dumps[0].FullName -sins -y $symbolDir -i $imagePath -c '.ecxr; .exr -1; r; kv 80; lm; u @rip-20 L20; q' 2>&1 |
+            Tee-Object -FilePath $log
+          if ($LASTEXITCODE -ne 0) { throw "Offline debugger failed: $LASTEXITCODE" }
+
+      - name: Resolve Windows runtime symbols
+        if: always()
+        timeout-minutes: 4
+        shell: pwsh
+        run: |
+          $dumps = @(Get-ChildItem diagnostics/dumps -Filter '*.dmp' -File -ErrorAction SilentlyContinue)
+          $debugger = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\Debuggers\x64\cdb.exe'
+          if ($dumps.Count -eq 0 -or -not (Test-Path -LiteralPath $debugger)) { exit 0 }
+          $symbolDir = Join-Path $env:RUNNER_TEMP 'tglite-debug-symbols'
+          $symbols = "srv*$symbolDir*https://msdl.microsoft.com/download/symbols"
+          $app = Get-AppxPackage -Name HSOS6Miyabi.TGLite | Select-Object -First 1
+          $imagePath = "$($app.InstallLocation);$env:WINDIR\System32"
+          & $debugger -z $dumps[0].FullName -sins -y $symbols -i $imagePath -c '.reload /f ucrtbase.dll; .ecxr; .exr -1; kv 80; q' 2>&1 |
+            Tee-Object -FilePath diagnostics/debugger-symbolized.txt
 
       - uses: actions/upload-artifact@v4
         if: always()
