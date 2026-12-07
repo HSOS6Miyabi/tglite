@@ -13,7 +13,7 @@ permissions:
 jobs:
   inspect:
     runs-on: windows-2025
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - name: Download released Windows package
         shell: pwsh
@@ -25,7 +25,21 @@ jobs:
           gh release download v1.0.16 --repo HSOS6Miyabi/tglite --dir artifacts --pattern 'TGLite-1.0.16.0-x64.msixbundle' --pattern 'TGLite-1.0.16.0-dependencies.zip' --pattern 'TGLite-Root-CA.cer' --pattern 'TGLite-Signing-Certificate.cer'
           if ($LASTEXITCODE -ne 0) { throw 'Could not download the published Windows package.' }
 
+      - name: Trust release signing certificates
+        timeout-minutes: 3
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -Path diagnostics -ItemType Directory -Force | Out-Null
+          'Trusting release signing certificates' | Set-Content diagnostics/startup-report.txt
+          & certutil.exe -f -addstore Root (Resolve-Path artifacts/TGLite-Root-CA.cer).Path
+          if ($LASTEXITCODE -ne 0) { throw 'Could not trust the release root CA.' }
+          & certutil.exe -f -addstore TrustedPeople (Resolve-Path artifacts/TGLite-Signing-Certificate.cer).Path
+          if ($LASTEXITCODE -ne 0) { throw 'Could not trust the release signing certificate.' }
+          'Release signing certificates trusted' | Add-Content diagnostics/startup-report.txt
+
       - name: Install package and inspect process startup
+        timeout-minutes: 10
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -38,17 +52,25 @@ jobs:
           New-ItemProperty -Path $werKey -Name DumpType -PropertyType DWord -Value 1 -Force | Out-Null
           New-ItemProperty -Path $werKey -Name DumpCount -PropertyType DWord -Value 2 -Force | Out-Null
 
-          Import-Certificate -FilePath artifacts/TGLite-Root-CA.cer -CertStoreLocation 'Cert:\CurrentUser\Root' | Out-Null
-          Import-Certificate -FilePath artifacts/TGLite-Signing-Certificate.cer -CertStoreLocation 'Cert:\CurrentUser\TrustedPeople' | Out-Null
+          'Preparing Windows package dependencies' | Add-Content diagnostics/startup-report.txt
           Expand-Archive artifacts/TGLite-1.0.16.0-dependencies.zip -DestinationPath dependencies -Force
           $dependencies = @(Get-ChildItem dependencies -File | Select-Object -ExpandProperty FullName)
-          Add-AppxPackage -Path artifacts/TGLite-1.0.16.0-x64.msixbundle -DependencyPath $dependencies -ErrorAction Stop
+          'Installing Windows package' | Add-Content diagnostics/startup-report.txt
+          Write-Host 'Installing Windows package'
+          if ($dependencies.Count -gt 0) {
+            Add-AppxPackage -Path artifacts/TGLite-1.0.16.0-x64.msixbundle -DependencyPath $dependencies -ErrorAction Stop
+          } else {
+            Add-AppxPackage -Path artifacts/TGLite-1.0.16.0-x64.msixbundle -ErrorAction Stop
+          }
 
           $app = Get-AppxPackage -Name HSOS6Miyabi.TGLite | Select-Object -First 1
           if ($null -eq $app) { throw 'Installed package was not registered.' }
           $exe = Join-Path $app.InstallLocation 'Telegram.exe'
           if (-not (Test-Path -LiteralPath $exe)) { throw 'Package executable was not found.' }
           Write-Host "Installed package: $($app.PackageFullName)"
+          "Installed package: $($app.PackageFullName)" | Add-Content diagnostics/startup-report.txt
+          "Runner session: $([System.Diagnostics.Process]::GetCurrentProcess().SessionId), interactive: $([Environment]::UserInteractive)" | Add-Content diagnostics/startup-report.txt
+          "Starting package executable: $exe" | Add-Content diagnostics/startup-report.txt
 
           $start = Get-Date
           $process = Start-Process -FilePath $exe -PassThru -ErrorAction Stop
@@ -70,7 +92,7 @@ jobs:
           foreach ($event in $events) {
             $report += "Event $($event.Id), $($event.TimeCreated): $($event.Message)"
           }
-          $report | Set-Content -Path diagnostics/startup-report.txt -Encoding utf8
+          $report | Add-Content -Path diagnostics/startup-report.txt -Encoding utf8
           $report | ForEach-Object { Write-Host $_ }
 
           $dumps = @(Get-ChildItem -Path $dumpDirectory -Filter '*.dmp' -File -ErrorAction SilentlyContinue)
@@ -89,5 +111,5 @@ jobs:
         with:
           name: tglite-windows-startup-diagnostics
           path: diagnostics/**
-          if-no-files-found: warn
+          if-no-files-found: error
           retention-days: 7
