@@ -104,7 +104,7 @@ jobs:
           path: |
             Libraries/tdjson/x64-windows
             vcpkg_installed/x64-windows
-          key: tglite-native-windows-x64-${{ hashFiles('vcpkg.json', 'Libraries/tdjson/build.ps1', 'scripts/upstream-ref.txt') }}
+          key: tglite-native-windows-x64-${{ hashFiles('vcpkg.json', 'Libraries/tdjson/build.ps1', 'Libraries/tdjson/tdjson.patch', 'scripts/upstream-ref.txt') }}
 
       - name: Restore TDLib schema and verify native files
         shell: pwsh
@@ -160,7 +160,7 @@ jobs:
           path: |
             Libraries/tdjson/x64-windows
             vcpkg_installed/x64-windows
-          key: tglite-native-windows-x64-${{ hashFiles('vcpkg.json', 'Libraries/tdjson/build.ps1', 'scripts/upstream-ref.txt') }}
+          key: tglite-native-windows-x64-${{ hashFiles('vcpkg.json', 'Libraries/tdjson/build.ps1', 'Libraries/tdjson/tdjson.patch', 'scripts/upstream-ref.txt') }}
 
       - name: Verify TDLib generated schema and dependencies
         shell: pwsh

@@ -7,10 +7,13 @@ internal static class Native
     internal static extern int td_create_client_id();
 
     [DllImport("tdjson", CallingConvention = CallingConvention.Cdecl)]
-    internal static extern void td_send(int clientId, [MarshalAs(UnmanagedType.LPUTF8Str)] string request);
+    internal static extern int td_unigram_json_abi_version();
 
     [DllImport("tdjson", CallingConvention = CallingConvention.Cdecl)]
-    internal static extern nint td_receive(double seconds);
+    internal static extern void td_send(int clientId, long requestId, [MarshalAs(UnmanagedType.LPUTF8Str)] string request);
+
+    [DllImport("tdjson", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern nint td_receive(double seconds, out int clientId, out long requestId);
 
     [DllImport("tdjson", CallingConvention = CallingConvention.Cdecl)]
     internal static extern nint td_execute([MarshalAs(UnmanagedType.LPUTF8Str)] string request);
@@ -21,16 +24,15 @@ internal static class Program
     private static string TypeOf(JsonElement obj)
         => obj.TryGetProperty("@type", out var type) ? type.GetString() ?? "" : "";
 
-    private static string ExtraOf(JsonElement obj)
-        => obj.TryGetProperty("@extra", out var extra) ? extra.GetString() ?? "" : "";
-
-    private static object Request(string type, string extra)
-        => new Dictionary<string, object> { ["@type"] = type, ["@extra"] = extra };
+    private static Dictionary<string, object?> Request(string type, string label)
+        => new() { ["@type"] = type, ["label"] = label };
 
     public static int Main(string[] args)
     {
         try
         {
+            if (Native.td_unigram_json_abi_version() != 1)
+                throw new InvalidOperationException("Unsupported TDLib JSON ABI");
             if (args.Contains("--native-only", StringComparer.Ordinal))
             {
                 VerifyNativeLibrary();
@@ -56,9 +58,46 @@ internal static class Program
         using var result = JsonDocument.Parse(json);
         if (TypeOf(result.RootElement) != "ok")
             throw new InvalidOperationException("TDLib synchronous JSON response is invalid");
-        if (Native.td_create_client_id() <= 0)
+        var first = Native.td_create_client_id();
+        var second = Native.td_create_client_id();
+        if (first <= 0 || second <= 0 || first == second)
             throw new InvalidOperationException("TDLib client creation failed");
-        Console.WriteLine("PASS Windows TDLib library load, synchronous JSON API and client creation");
+        const long firstRequest = 1;
+        const long secondRequest = 0x100000002L;
+        const string request = "{\"@type\":\"getOption\",\"name\":\"version\"}";
+        Native.td_send(first, firstRequest, request);
+        Native.td_send(second, secondRequest, request);
+        var pending = new Dictionary<long, int> { [firstRequest] = first, [secondRequest] = second };
+        var deadline = DateTime.UtcNow.AddSeconds(20);
+        while (pending.Count > 0 && DateTime.UtcNow < deadline)
+        {
+            var response = Native.td_receive(1.0, out int clientId, out long requestId);
+            if (response == 0 || requestId == 0) continue;
+            if (!pending.Remove(requestId, out int expectedClient) || clientId != expectedClient)
+                throw new InvalidOperationException("TDLib response identifiers do not match the request");
+            using var responseDoc = JsonDocument.Parse(Marshal.PtrToStringUTF8(response)!);
+            if (TypeOf(responseDoc.RootElement) != "optionValueString" ||
+                string.IsNullOrEmpty(responseDoc.RootElement.GetProperty("value").GetString()))
+                throw new InvalidOperationException("TDLib asynchronous version request failed");
+        }
+        if (pending.Count != 0)
+            throw new TimeoutException("TDLib asynchronous version responses were not received");
+        Native.td_send(first, 3, "{\"@type\":\"close\"}");
+        Native.td_send(second, 4, "{\"@type\":\"close\"}");
+        var openClients = new HashSet<int> { first, second };
+        deadline = DateTime.UtcNow.AddSeconds(20);
+        while (openClients.Count > 0 && DateTime.UtcNow < deadline)
+        {
+            var response = Native.td_receive(1.0, out int clientId, out _);
+            if (response == 0) continue;
+            using var responseDoc = JsonDocument.Parse(Marshal.PtrToStringUTF8(response)!);
+            var obj = responseDoc.RootElement;
+            if (TypeOf(obj) == "updateAuthorizationState" && TypeOf(obj.GetProperty("authorization_state")) == "authorizationStateClosed")
+                openClients.Remove(clientId);
+        }
+        if (openClients.Count != 0)
+            throw new TimeoutException("TDLib clients did not close");
+        Console.WriteLine("PASS TDLib JSON ABI, synchronous calls, asynchronous requests, 64-bit request IDs and client routing");
     }
 
     private static void Run()
@@ -79,13 +118,22 @@ internal static class Program
         if (logging == 0) throw new InvalidOperationException("TDLib synchronous API returned no result");
         var clientId = Native.td_create_client_id();
         if (clientId <= 0) throw new InvalidOperationException("Could not create TDLib client");
-        void Send(object body) => Native.td_send(clientId, JsonSerializer.Serialize(body));
+        long nextRequestId = 0;
+        var requestLabels = new Dictionary<long, string>();
+        void Send(Dictionary<string, object?> body)
+        {
+            if (!body.Remove("label", out var label) || label is not string name)
+                throw new InvalidOperationException("Missing integration request label");
+            long id = ++nextRequestId;
+            requestLabels.Add(id, name);
+            Native.td_send(clientId, id, JsonSerializer.Serialize(body));
+        }
 
-        Send(new Dictionary<string, object> {
-            ["@type"] = "getOption", ["name"] = "version", ["@extra"] = "version"
+        Send(new Dictionary<string, object?> {
+            ["@type"] = "getOption", ["name"] = "version", ["label"] = "version"
         });
         Send(new Dictionary<string, object?> {
-            ["@type"] = "setTdlibParameters", ["@extra"] = "init",
+            ["@type"] = "setTdlibParameters", ["label"] = "init",
             ["use_test_dc"] = true,
             ["database_directory"] = root,
             ["files_directory"] = Path.Combine(root, "files"),
@@ -115,14 +163,15 @@ internal static class Program
 
         while (DateTime.UtcNow < deadline && !(versionOk && authReady && getMe && createChat && sent && sentConfirmed && received))
         {
-            var ptr = Native.td_receive(1.0);
-            if (ptr == 0) continue;
+            var ptr = Native.td_receive(1.0, out int responseClient, out long responseId);
+            if (ptr == 0 || responseClient != clientId) continue;
             var json = Marshal.PtrToStringUTF8(ptr);
             if (string.IsNullOrWhiteSpace(json)) continue;
             using var doc = JsonDocument.Parse(json);
             var obj = doc.RootElement;
             var type = TypeOf(obj);
-            var extra = ExtraOf(obj);
+            var extra = "";
+            if (responseId != 0 && requestLabels.Remove(responseId, out var label)) extra = label;
 
             if (type == "error")
             {
@@ -157,34 +206,34 @@ internal static class Program
                         case "authorizationStateWaitTdlibParameters":
                             break;
                         case "authorizationStateWaitPhoneNumber":
-                            Send(new Dictionary<string, object> {
+                            Send(new Dictionary<string, object?> {
                                 ["@type"] = "setAuthenticationPhoneNumber",
                                 ["phone_number"] = phone,
-                                ["settings"] = new Dictionary<string, object> {
+                                ["settings"] = new Dictionary<string, object?> {
                                     ["@type"] = "phoneNumberAuthenticationSettings",
                                     ["allow_flash_call"] = false,
                                     ["allow_missed_call"] = false,
                                     ["is_current_phone_number"] = false,
                                     ["allow_sms_retriever_api"] = false
                                 },
-                                ["@extra"] = "phone"
+                                ["label"] = "phone"
                             });
                             Console.WriteLine("PASS TDLib reached the test DC authorization flow");
                             break;
                         case "authorizationStateWaitCode":
-                            Send(new Dictionary<string, object> {
+                            Send(new Dictionary<string, object?> {
                                 ["@type"] = "checkAuthenticationCode",
                                 ["code"] = "11111",
-                                ["@extra"] = "code"
+                                ["label"] = "code"
                             });
                             break;
                         case "authorizationStateWaitRegistration":
-                            Send(new Dictionary<string, object> {
+                            Send(new Dictionary<string, object?> {
                                 ["@type"] = "registerUser",
                                 ["first_name"] = "TGLite",
                                 ["last_name"] = "CI",
                                 ["disable_notification"] = true,
-                                ["@extra"] = "register"
+                                ["label"] = "register"
                             });
                             break;
                         case "authorizationStateReady":
@@ -209,11 +258,11 @@ internal static class Program
                 if (userId <= 0) throw new InvalidOperationException("Test DC returned an invalid account ID");
                 getMe = true;
                 Console.WriteLine("PASS getMe on test DC");
-                Send(new Dictionary<string, object> {
+                Send(new Dictionary<string, object?> {
                     ["@type"] = "createPrivateChat",
                     ["user_id"] = userId,
                     ["force"] = false,
-                    ["@extra"] = "chat"
+                    ["label"] = "chat"
                 });
             }
 
@@ -222,18 +271,18 @@ internal static class Program
                 chatId = obj.GetProperty("id").GetInt64();
                 createChat = true;
                 Console.WriteLine("PASS Saved Messages chat creation");
-                Send(new Dictionary<string, object> {
+                Send(new Dictionary<string, object?> {
                     ["@type"] = "sendMessage",
                     ["chat_id"] = chatId,
                     ["input_message_content"] = new Dictionary<string, object?> {
                         ["@type"] = "inputMessageText",
-                        ["text"] = new Dictionary<string, object> {
+                        ["text"] = new Dictionary<string, object?> {
                             ["@type"] = "formattedText", ["text"] = messageText, ["entities"] = Array.Empty<object>()
                         },
                         ["link_preview_options"] = null,
                         ["clear_draft"] = false
                     },
-                    ["@extra"] = "send"
+                    ["label"] = "send"
                 });
             }
 
@@ -241,14 +290,14 @@ internal static class Program
             {
                 sent = true;
                 Console.WriteLine("PASS sendMessage request on test DC");
-                Send(new Dictionary<string, object> {
+                Send(new Dictionary<string, object?> {
                     ["@type"] = "getChatHistory",
                     ["chat_id"] = chatId,
                     ["from_message_id"] = 0,
                     ["offset"] = 0,
                     ["limit"] = 15,
                     ["only_local"] = false,
-                    ["@extra"] = "history"
+                    ["label"] = "history"
                 });
             }
 
@@ -276,10 +325,10 @@ internal static class Program
                 if (!received && DateTime.UtcNow < deadline.AddSeconds(-10))
                 {
                     Thread.Sleep(1500);
-                    Send(new Dictionary<string, object> {
+                    Send(new Dictionary<string, object?> {
                         ["@type"] = "getChatHistory",
                         ["chat_id"] = chatId, ["from_message_id"] = 0,
-                        ["offset"] = 0, ["limit"] = 15, ["only_local"] = false, ["@extra"] = "history"
+                        ["offset"] = 0, ["limit"] = 15, ["only_local"] = false, ["label"] = "history"
                     });
                 }
             }

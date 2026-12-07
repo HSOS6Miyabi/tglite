@@ -2,7 +2,7 @@
 
 ## 当前版本来源
 
-- 上游仓库：[UnigramDev/Unigram](https://github.com/UnigramDev/Unigram)
+- 上游仓库：[TelegramMessenger/Unigram](https://github.com/TelegramMessenger/Unigram)
 - 上游分支：`develop`
 - 当前采用的上游提交：`a0a837159005b2d93dbee6416e81095f724d3d9b`
 - 上游版本文件：`scripts/upstream-ref.txt`
@@ -65,7 +65,7 @@ GitHub Actions 缓存已下载的源码归档，以及成功构建的 TDLib 与 
 
 ## TDLib 构建文件
 
-Windows 编译所需的 `Libraries/tdjson/td_api.tl` 与原生 `tdjson.dll` 来自相同的上游 TDLib 源码。`scripts/ci/prepare-tdlib-artifacts.ps1` 在编译前将上游协议文件复制到生成器预期的路径，并检查缓存恢复的 DLL、PDB 和依赖文件。每次构建前验证协议文件与上游源码的 SHA-256 一致，避免使用不完整或不同版本的缓存。
+Windows 编译所需的 `Libraries/tdjson/td_api.tl` 与原生 `tdjson.dll` 来自相同的上游 TDLib 源码。`scripts/ci/prepare-tdlib-artifacts.ps1` 在编译前将上游协议文件复制到生成器预期的路径，并检查缓存恢复的 DLL、PDB 和依赖文件。每次构建前验证协议文件与上游源码的 SHA-256 一致。`Libraries/tdjson/tdjson.patch` 为当前 TDLib 提供客户端使用的请求编号接口，构建脚本在编译前应用补丁，并将补丁纳入原生库缓存标识。集成测试检查原生接口版本、异步请求和响应编号。
 
 ## 钱包原生组件
 
