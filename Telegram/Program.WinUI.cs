@@ -161,9 +161,27 @@ namespace Telegram
                 switch (Task.WaitAny([redirected, exited], RedirectTimeout))
                 {
                     case 0:
-                        return true;
+                        if (redirected.IsCompletedSuccessfully)
+                        {
+                            return true;
+                        }
+
+                        // Observe a failed redirect and use the same recovery as a timeout.
+                        _ = redirected.Exception;
+                        break;
                     case 1:
-                        return false;
+                        if (exited.IsCompletedSuccessfully)
+                        {
+                            return false;
+                        }
+
+                        _ = exited.Exception;
+                        break;
+                }
+
+                if (owner.HasExited)
+                {
+                    return false;
                 }
 
                 // Not through Strings: the language pack is a database the running instance has
@@ -173,12 +191,12 @@ namespace Telegram
 
                 // The question can outlive its reason: the instance may have answered meanwhile, or
                 // been ended by another launch that asked the same thing.
-                if (choice != Win32.IDYES || redirected.IsCompleted)
+                if (choice != Win32.IDYES || redirected.IsCompletedSuccessfully)
                 {
                     return true;
                 }
 
-                if (exited.IsCompleted)
+                if (exited.IsCompletedSuccessfully)
                 {
                     return false;
                 }

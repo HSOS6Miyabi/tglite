@@ -2,10 +2,13 @@ name: Build and release TGLite for Windows
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'maintenance/**']
     paths:
       - 'Build.WinUI.ps1'
       - 'Telegram/**'
+      - 'Telegram.Native/**'
+      - 'Telegram.Native.Calls/**'
+      - 'Telegram.Generators/**'
       - 'Telegram.WinUI.slnx'
       - 'Libraries/**'
       - '.github/workflows/windows-release.yml'
@@ -17,7 +20,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: tglite-windows-release
+  group: tglite-windows-release-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -203,6 +206,7 @@ jobs:
           retention-days: 30
 
       - name: Publish GitHub Release
+        if: github.ref == 'refs/heads/main'
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
