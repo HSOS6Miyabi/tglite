@@ -11,6 +11,10 @@ on:
       - 'Telegram.Generators/**'
       - 'Telegram.WinUI.slnx'
       - 'Libraries/**'
+      - 'vcpkg.json'
+      - 'vcpkg-configuration.json'
+      - 'Directory.Build.props'
+      - 'Directory.Build.targets'
       - '.github/workflows/windows-release.yml'
       - 'scripts/ci/**'
       - 'scripts/TdlibSmoke/**'
@@ -104,7 +108,7 @@ jobs:
           path: |
             Libraries/tdjson/x64-windows
             vcpkg_installed/x64-windows
-          key: tglite-native-windows-x64-${{ hashFiles('vcpkg.json', 'Libraries/tdjson/build.ps1', 'Libraries/tdjson/tdjson.patch', 'scripts/upstream-ref.txt') }}
+          key: tglite-native-windows-x64-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'Libraries/vcpkg-ports/**', 'Libraries/tdjson/build.ps1', 'Libraries/tdjson/tdjson.patch', 'scripts/upstream-ref.txt') }}
 
       - name: Restore TDLib schema and verify native files
         shell: pwsh
@@ -152,16 +156,6 @@ jobs:
           path: C:\vcpkg\downloads
           key: tglite-vcpkg-downloads-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json') }}-${{ github.run_id }}
 
-      - name: Store native dependencies
-        if: steps.native-cache.outputs.cache-hit != 'true'
-        continue-on-error: true
-        uses: actions/cache/save@v4
-        with:
-          path: |
-            Libraries/tdjson/x64-windows
-            vcpkg_installed/x64-windows
-          key: tglite-native-windows-x64-${{ hashFiles('vcpkg.json', 'Libraries/tdjson/build.ps1', 'Libraries/tdjson/tdjson.patch', 'scripts/upstream-ref.txt') }}
-
       - name: Verify TDLib generated schema and dependencies
         shell: pwsh
         run: .\scripts\ci\prepare-tdlib-artifacts.ps1
@@ -171,6 +165,16 @@ jobs:
         run: |
           $env:PATH = "$(Resolve-Path Libraries/tdjson/x64-windows);$env:PATH"
           dotnet run --no-build --project scripts/TdlibSmoke/TdlibSmoke.csproj --configuration Release -- --native-only
+
+      - name: Store native dependencies
+        if: steps.native-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            Libraries/tdjson/x64-windows
+            vcpkg_installed/x64-windows
+          key: tglite-native-windows-x64-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'Libraries/vcpkg-ports/**', 'Libraries/tdjson/build.ps1', 'Libraries/tdjson/tdjson.patch', 'scripts/upstream-ref.txt') }}
 
       - name: Exercise Telegram test DC authorization and Saved Messages
         id: testdc
