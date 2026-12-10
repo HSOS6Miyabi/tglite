@@ -7,6 +7,7 @@
 
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -14,60 +15,85 @@ namespace Telegram.Common
 {
     public partial class ConcurrentQueueWorker
     {
-        private readonly ConcurrentQueue<Func<Task>> taskQueue = new();
-        private readonly ManualResetEvent mre = new(true);
+        private readonly Queue<Func<Task>> taskQueue = new();
         private readonly object o = new();
-        private int _concurrentCount = 1;
+        private int _concurrentCount;
 
         /// <summary>
-        /// Max Task Count we can run concurrently
+        /// Maximum number of tasks that can run concurrently.
         /// </summary>
         public int MaxConcurrentCount { get; private set; }
 
         public ConcurrentQueueWorker(int maxConcurrentCount)
         {
+            if (maxConcurrentCount <= 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(maxConcurrentCount));
+            }
+
             MaxConcurrentCount = maxConcurrentCount;
         }
 
         /// <summary>
-        /// Add task into the queue and run it.
+        /// Enqueues a task and returns its individual completion.
         /// </summary>
-        /// <param name="tasks"></param>
         public Task Enqueue(Func<Task> task)
         {
-            taskQueue.Enqueue(task);
-
-            mre.WaitOne();
-
-            return Task.Run(async () =>
+            if (task == null)
             {
-                while (true)
+                throw new ArgumentNullException(nameof(task));
+            }
+
+            var completion = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            lock (o)
+            {
+                taskQueue.Enqueue(async () =>
                 {
-                    if (taskQueue.Count > 0 && MaxConcurrentCount >= _concurrentCount)
+                    try
                     {
-                        if (taskQueue.Count > 1)
-                        {
-                            Logger.Info(taskQueue.Count);
-                        }
-
-                        if (taskQueue.TryDequeue(out Func<Task> nextTaskAction))
-                        {
-                            Interlocked.Increment(ref _concurrentCount);
-
-                            await nextTaskAction();
-
-                            lock (o)
-                            {
-                                mre.Reset();
-                                Interlocked.Decrement(ref _concurrentCount);
-                                mre.Set();
-                            }
-
-                            break;
-                        }
+                        await task();
+                        completion.TrySetResult(true);
                     }
+                    catch (OperationCanceledException)
+                    {
+                        completion.TrySetCanceled();
+                    }
+                    catch (Exception ex)
+                    {
+                        completion.TrySetException(ex);
+                    }
+                });
+
+                if (_concurrentCount < MaxConcurrentCount)
+                {
+                    _concurrentCount++;
+                    _ = Task.Run(DrainAsync);
                 }
-            });
+            }
+
+            return completion.Task;
+        }
+
+        private async Task DrainAsync()
+        {
+            while (true)
+            {
+                Func<Task> task;
+
+                lock (o)
+                {
+                    if (taskQueue.Count == 0)
+                    {
+                        _concurrentCount--;
+                        return;
+                    }
+
+                    task = taskQueue.Dequeue();
+                }
+
+                await task();
+            }
         }
     }
 
