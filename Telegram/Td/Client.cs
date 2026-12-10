@@ -59,6 +59,10 @@ namespace Telegram.Td
 
         [LibraryImport("tdjson.dll")]
         [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl) })]
+        private static partial int td_unigram_json_abi_version();
+
+        [LibraryImport("tdjson.dll")]
+        [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl) })]
         private static unsafe partial void td_send(int client_id, long request_id, byte* request);
 
         [LibraryImport("tdjson.dll")]
@@ -80,6 +84,9 @@ namespace Telegram.Td
         [DllImport("tdjson.dll", CallingConvention = CallingConvention.Cdecl)]
         private static extern int td_create_client_id();
 
+        [DllImport("tdjson.dll", CallingConvention = CallingConvention.Cdecl)]
+        private static extern int td_unigram_json_abi_version();
+
         [System.Security.SuppressUnmanagedCodeSecurity]
         [DllImport("tdjson.dll", CallingConvention = CallingConvention.Cdecl)]
         private static extern unsafe void td_send(int client_id, long request_id, byte* request);
@@ -92,6 +99,14 @@ namespace Telegram.Td
         [DllImport("tdjson.dll", CallingConvention = CallingConvention.Cdecl)]
         private static extern unsafe byte* td_receive(double timeout, out int client_id, out long request_id);
 #endif
+
+        static Client()
+        {
+            if (td_unigram_json_abi_version() != 1)
+            {
+                throw new InvalidOperationException("Unsupported TDLib JSON ABI.");
+            }
+        }
 
         private static long _currentRequestId = 0;
 

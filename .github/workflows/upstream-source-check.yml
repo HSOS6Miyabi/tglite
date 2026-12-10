@@ -36,3 +36,6 @@ jobs:
 
       - name: Compile TDLib integration tests
         run: dotnet build scripts/TdlibSmoke/TdlibSmoke.csproj --configuration Release --nologo
+
+      - name: Test concurrent queue worker
+        run: dotnet run --project scripts/QueueWorkerTests/QueueWorkerTests.csproj --configuration Release

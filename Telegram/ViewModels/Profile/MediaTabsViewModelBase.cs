@@ -212,6 +212,10 @@ namespace Telegram.ViewModels.Profile
         private void UpdateDeleteMessages(MediaCollection target, long chatId, HashSet<long> table)
         {
             //target.Cancel();
+            if (target == null)
+            {
+                return;
+            }
 
             for (int i = 0; i < target.Count; i++)
             {
@@ -399,7 +403,7 @@ namespace Telegram.ViewModels.Profile
 
         public void DeleteSelectedMessages()
         {
-            var messages = new List<MessageWithOwner>(SelectedItems);
+            var messages = new List<MessageWithOwner>(SelectedItems.Where(x => x != null));
 
             var first = messages.FirstOrDefault();
             if (first == null)
