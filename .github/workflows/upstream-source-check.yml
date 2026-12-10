@@ -1,0 +1,38 @@
+name: Check proposed source changes
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: ['maintenance/**']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tglite-source-check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  source:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Verify TGLite source
+        run: |
+          node --check scripts/apply-lite.mjs
+          node --check scripts/verify-lite.mjs
+          node scripts/verify-lite.mjs .
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Validate C# and XAML syntax
+        run: dotnet run --project scripts/SyntaxCheck/SyntaxCheck.csproj --configuration Release -- .
+
+      - name: Compile TDLib integration tests
+        run: dotnet build scripts/TdlibSmoke/TdlibSmoke.csproj --configuration Release --nologo
