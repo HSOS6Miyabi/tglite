@@ -33,32 +33,36 @@ Write-Host 'PASS Windows MSIXBundle installation and package registration'
 
 $exe = Join-Path $app.InstallLocation 'Telegram.exe'
 if (-not (Test-Path -LiteralPath $exe)) { throw 'Windows package does not contain Telegram.exe.' }
-# GitHub-hosted Windows runners have no interactive desktop for a meaningful GUI smoke test.
-# Keep the installation test mandatory; exercise the launch only on interactive self-hosted runners.
+# Verify process startup on every runner. Only an interactive desktop can verify a visible window.
 $launchResult = 'skipped'
 $interactiveDesktop = $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -and
     [Environment]::UserInteractive -and
     [System.Diagnostics.Process]::GetCurrentProcess().SessionId -ne 0
 
-if ($interactiveDesktop) {
-    $started = @()
-    try {
-        $null = Start-Process -FilePath $exe -PassThru -ErrorAction Stop
-        Start-Sleep -Seconds 12
-        $started = @(Get-Process -Name 'Telegram' -ErrorAction SilentlyContinue |
-            Where-Object { $_.Path -like "$($app.InstallLocation)*" })
-        if ($started.Count -eq 0) { throw 'TGLite process did not remain running after launch.' }
-        $launchResult = 'passed'
-        Write-Host 'PASS Windows packaged application launch'
+$launchTime = Get-Date
+$started = Start-Process -FilePath $exe -PassThru -ErrorAction Stop
+try {
+    if ($started.WaitForExit(20000)) {
+        $exitCode = '0x{0:X8}' -f $started.ExitCode
+        Get-WinEvent -FilterHashtable @{LogName = 'Application'; Id = 1000; StartTime = $launchTime} -ErrorAction SilentlyContinue |
+            Where-Object { $_.Message -match 'Telegram\.exe' } |
+            Select-Object -First 5 | Format-List TimeCreated, Message | Out-Host
+        throw "TGLite terminated during startup with exit code $exitCode."
     }
-    finally {
-        foreach ($process in $started) {
-            Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
-        }
+    Write-Host 'PASS Windows packaged process startup (20 seconds)'
+    if ($interactiveDesktop) {
+        $started.Refresh()
+        if ($started.MainWindowHandle -eq [IntPtr]::Zero) { throw 'TGLite did not create a main window.' }
+        $launchResult = 'passed'
+        Write-Host 'PASS Windows packaged application window'
+    }
+    else {
+        Write-Host 'SKIP visible window verification: an interactive desktop runner is required.'
     }
 }
-else {
-    Write-Host 'SKIP Windows packaged application launch: an interactive desktop runner is required.'
+finally {
+    if (-not $started.HasExited) { Stop-Process -Id $started.Id -Force -ErrorAction SilentlyContinue }
+    $started.Dispose()
 }
 
 $testDcResult = if ($env:TGLITE_TEST_DC_STATUS -eq 'success') { 'passed' } else { 'failed' }
@@ -71,6 +75,7 @@ $result = [ordered]@{
         tdlib_test_dc_saved_messages = $testDcResult
         signed_msixbundle = 'passed'
         windows_installation = 'passed'
+        windows_process_startup = 'passed'
         windows_launch = $launchResult
     }
     test_dc_note = if ($testDcResult -eq 'passed') { 'Login and Saved Messages confirmed on test DC' } else { 'Test DC login and message checks did not pass; refer to the workflow log' }
@@ -87,7 +92,7 @@ $result | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $release
 
 $metadataPath = Join-Path $release 'BUILD-INFO.json'
 $metadata = Get-Content $metadataPath -Raw | ConvertFrom-Json
-$metadata.checks = @($metadata.checks) + @('TDLib native JSON interface', 'Windows package installation')
+$metadata.checks = @($metadata.checks) + @('TDLib native JSON interface', 'Windows package installation', 'Windows packaged process startup (20 seconds)')
 if ($launchResult -eq 'passed') {
     $metadata.checks = @($metadata.checks) + @('Windows packaged application launch')
 }

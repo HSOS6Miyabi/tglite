@@ -113,6 +113,20 @@ function ResolveVcpkgPaths {
   return $resolved
 }
 
+function ApplyJsonAbiPatch {
+  $patch = Join-Path $PSScriptRoot "tdjson.patch"
+  & git -C "$td_root" apply --reverse --check "$patch" 2>$null
+  if ($LASTEXITCODE -eq 0) {
+    Write-Host "TDLib JSON ABI patch is already applied."
+    return
+  }
+  & git -C "$td_root" apply --check "$patch"
+  CheckLastExitCode
+  & git -C "$td_root" apply "$patch"
+  CheckLastExitCode
+  Write-Host "Applied TDLib JSON request-identifier ABI patch."
+}
+
 function clean {
   Remove-Item build-* -Force -Recurse -ErrorAction SilentlyContinue
 }
@@ -210,6 +224,9 @@ function run {
   Try {
     if ($mode -eq "clean") {
       clean
+    }
+    if ($mode -ne "clean") {
+      ApplyJsonAbiPatch
     }
     if (($mode -eq "prepare") -or ($mode -eq "all")) {
       prepare
