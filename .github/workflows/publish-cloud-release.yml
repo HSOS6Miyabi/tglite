@@ -1,0 +1,53 @@
+name: Publish cloud release
+on:
+  workflow_run:
+    workflows: ['Cloud signed release']
+    types: [completed]
+    branches: ['kenvix/actions-upstream-*']
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Successful cloud build run ID
+        required: true
+permissions:
+  contents: write
+  actions: read
+jobs:
+  publish:
+    if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_repository.full_name == github.repository)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      BUILD_RUN_ID: ${{ github.event.workflow_run.id || inputs.run_id }}
+      ARTIFACT_NAME: TGLite-x64-MoeNet-Release
+      RELEASE_TAG: v13.4.0.0
+      RELEASE_TITLE: TGLite 13.4.0.0
+    steps:
+      - name: Publish signed installation packages
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $build = gh api "repos/$env:GH_REPO/actions/runs/$env:BUILD_RUN_ID" | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot read cloud build status.' }
+          if ($build.conclusion -ne 'success' -or $build.name -ne 'Cloud signed release' -or $build.head_repository.full_name -ne $env:GH_REPO) { throw 'A successful release build from this repository is required.' }
+          gh run download $env:BUILD_RUN_ID --repo $env:GH_REPO --name $env:ARTIFACT_NAME --dir dist
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot download installation packages.' }
+          $files = @(Get-ChildItem -LiteralPath dist -Recurse -File | Where-Object Extension -in @('.apk','.msixbundle','.cer'))
+          if ($files.Count -eq 0) { throw 'No installation packages found.' }
+          gh release view $env:RELEASE_TAG --repo $env:GH_REPO *> $null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $env:RELEASE_TAG --repo $env:GH_REPO --target $build.head_sha --title $env:RELEASE_TITLE --notes '更新至 Unigram 13.4，Windows x64 安装包使用 MoeNet Code Sign 证书签名。'
+            if ($LASTEXITCODE -ne 0) { throw 'Cannot create GitHub Release.' }
+          }
+          $release = gh release view $env:RELEASE_TAG --repo $env:GH_REPO --json assets | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot read GitHub Release assets.' }
+          foreach ($file in $files) {
+            if ($file.Name -notin $release.assets.name) {
+              gh release upload $env:RELEASE_TAG $file.FullName --repo $env:GH_REPO
+              if ($LASTEXITCODE -ne 0) { throw "Cannot publish $($file.Name)." }
+            }
+          }
+          gh release view $env:RELEASE_TAG --repo $env:GH_REPO --json url --jq .url
