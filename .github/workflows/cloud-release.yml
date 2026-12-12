@@ -1,0 +1,143 @@
+name: Cloud signed release
+on:
+  push:
+    branches: ['kenvix/actions-upstream-20261212']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 360
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: TelegramMessenger/Unigram
+          ref: bb6c017ffd87ba97fbd76b21312d01959e3a325f
+          path: source
+          submodules: recursive
+          persist-credentials: false
+      - name: Apply source changes
+        run: |
+          $ErrorActionPreference = 'Stop'
+          git -C source apply --ignore-space-change (Join-Path $PWD 'handoff/overrides.patch')
+          if ($LASTEXITCODE -ne 0) { throw 'Source patch application failed.' }
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            10.0.x
+            11.0.x
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Check release configuration
+        env:
+          API_ID: ${{ secrets.API_ID }}
+          API_HASH: ${{ secrets.API_HASH }}
+          PFX: ${{ secrets.PFX }}
+        run: |
+          if (-not $env:API_ID -or -not $env:API_HASH -or -not $env:PFX) { throw 'Configure API_ID, API_HASH, and the MoeNet signing PFX secrets.' }
+      - name: Install build tools
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $vs = & $vswhere -latest -products '*' -version '[18.0,19.0)' -requires Microsoft.VisualStudio.Component.VC.Llvm.Clang -property installationPath
+          if (-not $vs) {
+            $bootstrap = Join-Path $env:RUNNER_TEMP 'vs_buildtools.exe'
+            Invoke-WebRequest 'https://aka.ms/vs/stable/vs_buildtools.exe' -OutFile $bootstrap
+            $arguments = @('--quiet','--wait','--norestart','--installPath','C:\BuildTools18','--add','Microsoft.VisualStudio.Workload.VCTools','--add','Microsoft.VisualStudio.Workload.ManagedDesktopBuildTools','--add','Microsoft.VisualStudio.Component.Windows11SDK.26100','--add','Microsoft.VisualStudio.Component.VC.Llvm.Clang','--add','Microsoft.VisualStudio.Component.VC.Llvm.ClangToolset','--add','Microsoft.VisualStudio.Component.Vcpkg','--add','Microsoft.VisualStudio.ComponentGroup.MSIX.Packaging','--includeRecommended')
+            $install = Start-Process $bootstrap -ArgumentList $arguments -WindowStyle Hidden -PassThru -Wait
+            if ($install.ExitCode -notin @(0,3010)) { throw "Build Tools installation failed: $($install.ExitCode)" }
+            $vs = & $vswhere -latest -products '*' -version '[18.0,19.0)' -requires Microsoft.VisualStudio.Component.VC.Llvm.Clang -property installationPath
+          }
+          if (-not $vs) { throw 'Visual Studio 2026 with Clang is required.' }
+          "VS_ROOT=$vs" | Add-Content $env:GITHUB_ENV
+          python -m pip install cmake==4.5.1
+          if ($LASTEXITCODE -ne 0) { throw 'CMake installation failed.' }
+          choco install php nasm --yes --no-progress
+          if ($LASTEXITCODE -notin @(0,3010)) { throw 'PHP/NASM installation failed.' }
+      - name: Build dependencies, publish and sign
+        working-directory: source
+        env:
+          API_ID: ${{ secrets.API_ID }}
+          API_HASH: ${{ secrets.API_HASH }}
+          PFX: ${{ secrets.PFX }}
+          PFX_PASSWORD: ${{ secrets.PFX_PASSWORD }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:OS = 'Windows_NT'
+          $env:PROCESSOR_ARCHITECTURE = 'AMD64'
+          $env:NUMBER_OF_PROCESSORS = [Environment]::ProcessorCount.ToString()
+          $env:VCPKG_ROOT = Join-Path $env:VS_ROOT 'VC/vcpkg'
+          $env:VCPKG_VISUAL_STUDIO_PATH = $env:VS_ROOT
+          $env:VCPKG_MAX_CONCURRENCY = '2'
+          $env:CMAKE_BUILD_PARALLEL_LEVEL = '2'
+          $env:_CL_ = '/MP2'
+          $env:PATH = "C:\tools\php;C:\Program Files\NASM;$env:PATH"
+          $php = Get-ChildItem C:\tools -Recurse -Filter php.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($php) { $env:PATH = "$($php.DirectoryName);$env:PATH" }
+          if ($env:API_HASH -notmatch '^[a-fA-F0-9]{32}$') { throw 'Invalid API_HASH.' }
+          $id = [int]$env:API_ID
+          "namespace Telegram { public static partial class Constants { static Constants() { ApiId = $id; ApiHash = `"$env:API_HASH`"; AppChannel = `"`"; } } }" | Set-Content Telegram/Constants.Secret.cs -Encoding utf8
+          $pfxPath = Join-Path $env:RUNNER_TEMP 'MoeNetCodeSign.pfx'
+          [IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:PFX))
+          $certificates = [Security.Cryptography.X509Certificates.X509Certificate2Collection]::new()
+          $certificates.Import($pfxPath, $env:PFX_PASSWORD, [Security.Cryptography.X509Certificates.X509KeyStorageFlags]::EphemeralKeySet)
+          $leaf = $certificates | Where-Object HasPrivateKey | Select-Object -First 1
+          if (-not $leaf -or $leaf.Subject -notlike '*CN=MoeNet Code Sign*') { throw 'PFX must contain the MoeNet Code Sign private key.' }
+          $env:TGLITE_CERT_SUBJECT = $leaf.Subject
+          $msbuild = Join-Path $env:VS_ROOT 'MSBuild/Current/Bin/amd64/MSBuild.exe'
+          $vcpkg = Join-Path $env:VCPKG_ROOT 'vcpkg.exe'
+          $installed = Join-Path $PWD 'vcpkg_installed/x64-windows'
+          & $vcpkg install --triplet x64-windows "--x-install-root=$installed"
+          if ($LASTEXITCODE -ne 0) { throw 'Native dependency installation failed.' }
+          $env:PATH = "$(Join-Path $installed 'x64-windows/tools/gperf');$env:PATH"
+          git -C Libraries/tdlib apply ../tdjson/tdjson.patch
+          if ($LASTEXITCODE -ne 0) { throw 'TDLib ABI patch failed.' }
+          cmake -S Libraries/tdlib -B Libraries/tdjson/build-native -G 'Visual Studio 18 2026' -A Win32 -DTD_GENERATE_SOURCE_FILES=ON
+          if ($LASTEXITCODE -ne 0) { throw 'TDLib generator configuration failed.' }
+          & $msbuild Libraries/tdjson/build-native/ALL_BUILD.vcxproj /p:Configuration=RelWithDebInfo /p:Platform=Win32 /p:PreferredToolArchitecture=x64 /m:2 /nr:false
+          if ($LASTEXITCODE -ne 0) { throw 'TDLib source generation failed.' }
+          cmake -S Libraries/tdlib -B Libraries/tdjson/build-windows/x64 -G 'Visual Studio 18 2026' -A x64 -DCMAKE_SYSTEM_NAME=Windows -DCMAKE_SYSTEM_PROCESSOR=AMD64 "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" "-DVCPKG_MANIFEST_DIR=$PWD" "-DVCPKG_INSTALLED_DIR=$installed" -DVCPKG_TARGET_TRIPLET=x64-windows -DTD_ENABLE_LTO=OFF -DTD_ENABLE_PCH=ON
+          if ($LASTEXITCODE -ne 0) { throw 'TDLib configuration failed.' }
+          & $msbuild Libraries/tdjson/build-windows/x64/tdjson.vcxproj /p:Configuration=RelWithDebInfo /p:Platform=x64 /p:PreferredToolArchitecture=x64 /m:2 /nr:false
+          if ($LASTEXITCODE -ne 0) { throw 'TDLib build failed.' }
+          $export = 'Libraries/tdjson/x64-windows'
+          New-Item -ItemType Directory -Path $export -Force | Out-Null
+          Copy-Item Libraries/tdlib/td/generate/scheme/td_api.tl Libraries/tdjson/td_api.tl
+          Copy-Item Libraries/tdjson/build-windows/x64/RelWithDebInfo/tdjson.dll $export
+          Copy-Item Libraries/tdjson/build-windows/x64/RelWithDebInfo/tdjson.pdb $export
+          foreach ($dll in @('libcrypto-3-x64.dll','libssl-3-x64.dll','zlib1.dll')) { Copy-Item (Join-Path $installed "x64-windows/bin/$dll") $export }
+          node scripts/verify-lite.mjs .
+          if ($LASTEXITCODE -ne 0) { throw 'Advertising and Premium checks failed.' }
+          dotnet run --project scripts/SyntaxCheck/SyntaxCheck.csproj --configuration Release -- .
+          if ($LASTEXITCODE -ne 0) { throw 'Syntax checks failed.' }
+          dotnet run --project scripts/QueueWorkerTests/QueueWorkerTests.csproj --configuration Release
+          if ($LASTEXITCODE -ne 0) { throw 'Queue tests failed.' }
+          dotnet run --project scripts/EffectDrawerTests/EffectDrawerTests.csproj --configuration Release
+          if ($LASTEXITCODE -ne 0) { throw 'Effect filtering tests failed.' }
+          $common = @('Telegram.WinUI.slnx','-restore','-p:Configuration=Release','-p:Platform=x64','-p:OS=Windows_NT','-p:RestorePackagesConfig=true','-p:PreferredToolArchitecture=x64','-p:VcpkgManifestInstall=false','-nr:false','-m:2')
+          & $msbuild @common '-target:Telegram_Native;Telegram_Native_Calls'
+          if ($LASTEXITCODE -ne 0) { throw 'Native component compilation failed.' }
+          $mrm = 'C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64\mrmsupport.dll'
+          & $msbuild @common '-target:Telegram_WinUI:Publish' '-p:PublishProfile=Properties\PublishProfiles\winui-x64.pubxml' '-p:WinUIIdentity=Bundle' '-p:WinUIPackageIdentity=HSOS6Miyabi.TGLite' '-p:WinUIPackageDisplayName=TGLite' '-p:WinUIPackageVersion=13.4.0.0' '-p:Unpackaged=false' '-p:GenerateAppxPackageOnBuild=true' '-p:AppxBundle=Always' '-p:AppxBundlePlatforms=x64' '-p:UapAppxPackageBuildMode=SideloadOnly' '-p:AppxPackageSigningEnabled=false' '-p:PackageCertificateKeyFile=' "-p:MrmSupportLibraryPath=$mrm"
+          if ($LASTEXITCODE -ne 0) { throw 'WinUI publishing failed.' }
+          $bundle = Get-ChildItem Telegram/AppPackages -Recurse -Filter '*.msixbundle' | Sort-Object LastWriteTime | Select-Object -Last 1
+          if (-not $bundle) { throw 'MSIX bundle is missing.' }
+          $signTool = 'C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64\signtool.exe'
+          & $signTool sign /fd SHA256 /f $pfxPath /p $env:PFX_PASSWORD $bundle.FullName
+          if ($LASTEXITCODE -ne 0) { throw 'MoeNet package signing failed.' }
+          New-Item -ItemType Directory -Path ../artifacts -Force | Out-Null
+          Copy-Item $bundle.FullName ../artifacts/TGLite-13.4.0.0-x64.msixbundle
+          [IO.File]::WriteAllBytes((Join-Path $PWD '../artifacts/MoeNet-Code-Sign.cer'), $leaf.RawData)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TGLite-x64-MoeNet-Release
+          path: artifacts/*
+          if-no-files-found: error
