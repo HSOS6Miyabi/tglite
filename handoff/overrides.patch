@@ -1395,10 +1395,10 @@ index b122f7821..5a5367f18 100644
                  _ => null
              };
 diff --git a/Telegram/Controls/Messages/ReactionsMenuFlyout.xaml.cs b/Telegram/Controls/Messages/ReactionsMenuFlyout.xaml.cs
-index 24d475040..0fc6638f5 100644
+index 24d475040..a711ba42c 100644
 --- a/Telegram/Controls/Messages/ReactionsMenuFlyout.xaml.cs
 +++ b/Telegram/Controls/Messages/ReactionsMenuFlyout.xaml.cs
-@@ -186,6 +186,14 @@ namespace Telegram.Controls.Messages
+@@ -186,6 +186,12 @@ namespace Telegram.Controls.Messages
  
          private async void Initialize(AvailableReactions available, IClientService clientService, MenuFlyout flyout)
          {
@@ -1407,9 +1407,7 @@ index 24d475040..0fc6638f5 100644
 +            {
 +                return;
 +            }
-+            var first = flyout.Items[0];
-+            var presenter = first.GetParent<MenuFlyoutPresenter>();
-+            if (presenter == null)
++
              // Without a menu the strip sits above the anchor instead, and measures from it.
              MenuFlyoutPresenter presenter = null;
              FrameworkElement target = _anchor;
@@ -1538,256 +1536,40 @@ index 983ecea10..b0009ab6e 100644
              {
                  LoadMore(tabPage.ScrollingHost);
 diff --git a/Telegram/Navigation/Services/NavigationService.cs b/Telegram/Navigation/Services/NavigationService.cs
-index 995e38024..8fd4adfb0 100644
+index 995e38024..4a3f69eb5 100644
 --- a/Telegram/Navigation/Services/NavigationService.cs
 +++ b/Telegram/Navigation/Services/NavigationService.cs
-@@ -17,8 +17,10 @@ using Telegram.Td;
- using Telegram.Td.Api;
+@@ -18,6 +18,9 @@ using Telegram.Td.Api;
  using Telegram.ViewModels.Gallery;
  using Telegram.Views;
--using Telegram.Views.Authorization;
+ using Telegram.Views.Authorization;
 +using Telegram.Views.Business;
 +using Telegram.Views.Business.Popups;
- using Telegram.Views.Popups;
 +using Telegram.Views.Premium.Popups;
+ using Telegram.Views.Popups;
  using Telegram.Views.Settings;
  using Windows.Foundation;
- using Windows.UI.Xaml;
-@@ -854,6 +856,54 @@ namespace Telegram.Navigation.Services
-             return viewService.OpenAsync(Session, page, parameter, title, size);
-         }
+@@ -423,7 +426,7 @@ namespace Telegram.Navigation.Services
+                 throw new ArgumentNullException(nameof(page));
+             }
  
-+        public void ShowPopup(ContentPopup popup, object parameter = null, ElementTheme requestedTheme = ElementTheme.Default)
-+        {
-+            _ = ShowPopupAsync(popup, parameter, requestedTheme);
-+        }
-+
-+        public Task<ContentDialogResult> ShowPopupAsync(ContentPopup popup, object parameter = null, ElementTheme requestedTheme = ElementTheme.Default)
-+        {
-+            if (popup is PromoPopup or FeaturesPopup or GiftBoostsPopup)
-+            {
-+                return Task.FromResult(ContentDialogResult.None);
-+            }
-+
-+            if (requestedTheme != ElementTheme.Default)
-+            {
-+                popup.RequestedTheme = requestedTheme;
-+            }
-+
-+            var viewModel = BootStrapper.Current.ViewModelForPage(popup, Session);
-+            if (viewModel != null)
-+            {
-+                viewModel.NavigationService = this;
-+                viewModel.Dispatcher = Dispatcher;
-+
-+                void OnOpened(ContentDialog sender, ContentDialogOpenedEventArgs args)
-+                {
-+                    popup.Opened -= OnOpened;
-+                }
-+
-+                void OnClosed(ContentDialog sender, ContentDialogClosedEventArgs args)
-+                {
-+                    if (popup.IsFinalized)
-+                    {
-+                        viewModel.NavigatedFrom(null, false);
-+                        popup.OnNavigatedFrom();
-+                        popup.Closed -= OnClosed;
-+                    }
-+                }
-+
-+                popup.DataContext = viewModel;
-+
-+                _ = viewModel.NavigatedToAsync(parameter, NavigationMode.New, null);
-+                popup.OnNavigatedTo(parameter);
-+                popup.Closed += OnClosed;
-+            }
-+
-+            return popup.ShowQueuedAsync(XamlRoot);
-+        }
-+
-         public void ShowPopup(ModalPopup popup, object parameter = null, ElementTheme requestedTheme = ElementTheme.Default)
-         {
-             _ = ShowPopupAsync(popup, parameter, requestedTheme);
-@@ -861,6 +911,11 @@ namespace Telegram.Navigation.Services
+-            if (_blocked)
++            if (_blocked || page == typeof(BusinessPage))
+             {
+                 return false;
+             }
+@@ -861,6 +864,11 @@ namespace Telegram.Navigation.Services
  
          public Task<ModalPopupResult> ShowPopupAsync(ModalPopup popup, object parameter = null, ElementTheme requestedTheme = ElementTheme.Default)
          {
-+            if (popup is BusinessFeaturesPopup)
++            if (popup is PromoPopup or FeaturesPopup or GiftBoostsPopup or BusinessFeaturesPopup)
 +            {
-+                return Task.FromResult(ContentDialogResult.None);
++                return Task.FromResult(ModalPopupResult.None);
 +            }
 +
              if (requestedTheme != ElementTheme.Default)
              {
                  popup.RequestedTheme = requestedTheme;
-@@ -989,5 +1044,167 @@ namespace Telegram.Navigation.Services
-         }
- 
-         public event EventHandler<NavigatedEventArgs> Navigated;
-+
-+        public virtual bool Navigate(Type page, object parameter = null, NavigationState state = null, NavigationTransitionInfo infoOverride = null, bool navigationStackEnabled = true)
-+        {
-+            Logger.Info($"Page: {page}, Parameter: {parameter}, NavigationTransitionInfo: {infoOverride}");
-+
-+            if (page == null)
-+            {
-+                throw new ArgumentNullException(nameof(page));
-+            }
-+
-+            if (_blocked || page == typeof(BusinessPage))
-+            {
-+                return false;
-+            }
-+
-+            // use CurrentPageType/Param instead of LastNavigationType/Parameter to avoid new navigation to the current
-+            // page in some race conditions.
-+            if ((page.FullName == CurrentPageType?.FullName) && (parameter == CurrentPageParam))
-+            {
-+                return false;
-+            }
-+
-+            if ((page.FullName == CurrentPageType?.FullName) && (parameter?.Equals(CurrentPageParam) ?? false))
-+            {
-+                return false;
-+            }
-+
-+            if (state != null)
-+            {
-+                var pageState = FrameFacade.PageStateSettingsService(page, 1, parameter).Values;
-+                foreach (var item in state)
-+                {
-+                    pageState[item.Key] = item.Value;
-+                }
-+            }
-+
-+            if (page == typeof(ChatPage))
-+            {
-+                var cacheKey = Guid.NewGuid().ToString();
-+                var cacheParameter = parameter;
-+
-+                parameter = cacheKey;
-+                CacheKeyToParameter[cacheKey] = cacheParameter;
-+            }
-+
-+            try
-+            {
-+                IsNavigating = true;
-+                return FrameFacade.Navigate(page, parameter, infoOverride, navigationStackEnabled);
-+            }
-+            finally
-+            {
-+                IsNavigating = false;
-+            }
-+        }
-+
-+        public void GoBack(NavigatingEventArgs args)
-+        {
-+            if (args == null || args.NavigationMode == NavigationMode.Back)
-+            {
-+                GoBack();
-+            }
-+            else if (args.NavigationMode == NavigationMode.Forward)
-+            {
-+                GoForward();
-+            }
-+            else if (args.NavigationMode == NavigationMode.New)
-+            {
-+                Navigate(args.SourcePageType, args.Parameter, infoOverride: args.NavigationTransitionInfo);
-+            }
-+            else
-+            {
-+                Logger.Info("Unhandled: " + args.NavigationMode);
-+            }
-+        }
-+
-+        public void GoBack(NavigatingCancelEventArgs args)
-+        {
-+            if (args == null || args.NavigationMode == NavigationMode.Back)
-+            {
-+                GoBack();
-+            }
-+            else if (args.NavigationMode == NavigationMode.Forward)
-+            {
-+                GoForward();
-+            }
-+            else if (args.NavigationMode == NavigationMode.New)
-+            {
-+                Navigate(args.SourcePageType, args.Parameter, infoOverride: args.NavigationTransitionInfo);
-+            }
-+            else
-+            {
-+                Logger.Info("Unhandled: " + args.NavigationMode);
-+            }
-+        }
-+
-+        public void Refresh() { FrameFacade.Refresh(); }
-+
-+        public void GoBack(NavigationState state = null, NavigationTransitionInfo infoOverride = null)
-+        {
-+            if (FrameFacade.CanGoBack && !_blocked)
-+            {
-+                if (state != null)
-+                {
-+                    var entry = Frame.BackStack[Frame.BackStack.Count - 1];
-+
-+                    var parameter = entry.Parameter;
-+                    if (parameter is string cacheKey && entry.SourcePageType == typeof(ChatPage))
-+                    {
-+                        parameter = CacheKeyToParameter[cacheKey];
-+                    }
-+
-+                    var pageState = FrameFacade.PageStateSettingsService(entry.SourcePageType, 0, parameter).Values;
-+
-+                    foreach (var item in state)
-+                    {
-+                        pageState[item.Key] = item.Value;
-+                    }
-+                }
-+
-+                FrameFacade.GoBack(infoOverride);
-+            }
-+        }
-+
-+        public bool CanGoBack => FrameFacade.CanGoBack;
-+
-+        public void GoForward()
-+        {
-+            FrameFacade.GoForward();
-+        }
-+
-+        public bool CanGoForward => FrameFacade.CanGoForward;
-+
-+        public void ClearCache(bool removeCachedPagesInBackStack = false)
-+        {
-+            Logger.Info($"Frame: {FrameFacade.FrameId}");
-+
-+            int currentSize = FrameFacade.Frame.CacheSize;
-+
-+            if (removeCachedPagesInBackStack)
-+            {
-+                FrameFacade.Frame.CacheSize = 0;
-+            }
-+            else
-+            {
-+                if (FrameFacade.Frame.BackStackDepth == 0)
-+                {
-+                    FrameFacade.Frame.CacheSize = 1;
-+                }
-+                else
-+                {
-+                    FrameFacade.Frame.CacheSize = FrameFacade.Frame.BackStackDepth;
-+                }
-+            }
-+
-+            FrameFacade.Frame.CacheSize = currentSize;
-+        }
-+
-+        public bool IsNavigating { get; private set; }
-+
-+        public Type CurrentPageType => FrameFacade.CurrentPageType;
-+        public object CurrentPageParam => FrameFacade.CurrentPageParam;
-     }
- }
 diff --git a/Telegram/Services/ClientService.cs b/Telegram/Services/ClientService.cs
 index 634226c40..3ff07365f 100644
 --- a/Telegram/Services/ClientService.cs
@@ -2599,10 +2381,16 @@ index 6539ca006..b5e82a7a9 100644
              _initialState = GetStateKey();
  
 diff --git a/Telegram/Views/Premium/Popups/GiftPopup.xaml.cs b/Telegram/Views/Premium/Popups/GiftPopup.xaml.cs
-index a2592cc13..107f8d73c 100644
+index a2592cc13..30e33b653 100644
 --- a/Telegram/Views/Premium/Popups/GiftPopup.xaml.cs
 +++ b/Telegram/Views/Premium/Popups/GiftPopup.xaml.cs
-@@ -95,24 +95,12 @@ namespace Telegram.Views.Premium.Popups
+@@ -1,4 +1,4 @@
+-//
++﻿//
+ // Copyright (c) Fela Ameghino 2015-2026
+ //
+ // Distributed under the GNU General Public License v3.0. (See accompanying
+@@ -95,24 +95,13 @@ namespace Telegram.Views.Premium.Popups
              clientService.TryGetChatFromUser(user.Id, out _chat);
  
              Photo.Source = ProfilePictureSource.User(clientService, user);
@@ -2612,7 +2400,7 @@ index a2592cc13..107f8d73c 100644
  
              if (user.Id != clientService.Options.MyId)
              {
--                _accepted = fullInfo.GiftSettings.AcceptedGiftTypes;
+                 _accepted = fullInfo.GiftSettings.AcceptedGiftTypes;
 -
 -                if (_accepted.PremiumSubscription)
 -                {
@@ -2630,7 +2418,7 @@ index a2592cc13..107f8d73c 100644
                  StarsTitle.Text = Strings.Gift2Stars;
                  TextBlockHelper.SetMarkdown(StarsInfo, string.Format(Strings.Gift2StarsInfo, user.FirstName));
  
-@@ -144,6 +132,7 @@ namespace Telegram.Views.Premium.Popups
+@@ -144,6 +133,7 @@ namespace Telegram.Views.Premium.Popups
              _chat = chat;
  
              Photo.Source = ProfilePictureSource.Chat(clientService, chat);
@@ -2638,7 +2426,7 @@ index a2592cc13..107f8d73c 100644
  
              PremiumTitle.Visibility = Visibility.Collapsed;
              PremiumInfo.Visibility = Visibility.Collapsed;
-@@ -180,22 +169,9 @@ namespace Telegram.Views.Premium.Popups
+@@ -180,22 +170,9 @@ namespace Telegram.Views.Premium.Popups
              // TODO: stars promo
          }
  
@@ -2663,43 +2451,42 @@ index a2592cc13..107f8d73c 100644
          }
  
          /// <summary>
-@@ -252,7 +228,11 @@ namespace Telegram.Views.Premium.Popups
+@@ -252,6 +229,10 @@ namespace Telegram.Views.Premium.Popups
  
                  foreach (var gift in sorted)
                  {
--                    if (resales && gift.ResaleCount > 0)
 +                    if (gift.Gift.IsPremium)
 +                    {
 +                        continue;
 +                    }
-+                    if (gift.Gift.IsForBirthday && birthday)
+                     if (resales && gift.ResaleCount > 0)
                      {
                          var resale = new AvailableGiftResale(gift);
- 
-@@ -423,8 +403,21 @@ namespace Telegram.Views.Premium.Popups
-                 }
-                 else if (availableGift.Gift.IsPremium && !_clientService.IsPremium)
+@@ -390,6 +371,11 @@ namespace Telegram.Views.Premium.Popups
+             }
+             else if (e.ClickedItem is AvailableGift availableGift)
+             {
++                if (availableGift.Gift.IsPremium)
++                {
++                    return;
++                }
++
+                 if (availableGift.Gift.OverallLimits?.RemainingCount == 0)
                  {
+                     await _navigationService.ShowPopupAsync(new ReceivedGiftPopup(_clientService, _navigationService, availableGift.Gift));
+@@ -421,12 +407,6 @@ namespace Telegram.Views.Premium.Popups
+                         return;
+                     }
+                 }
+-                else if (availableGift.Gift.IsPremium && !_clientService.IsPremium)
+-                {
 -                    await _navigationService.ShowPopupAsync(new PromoPopup(_clientService, availableGift));
 -                    return;
-+                    confirm = ContentDialogResult.None;
-+                    confirm = ContentDialogResult.None;
-+                }
-+                else if (availableGift.Gift.OverallLimits == null || availableGift.Gift.OverallLimits.RemainingCount > 0)
-+                {
-+                    confirm = await _navigationService.ShowPopupAsync(new SendGiftPopup(_clientService, _navigationService, availableGift.Gift, _receiverId));
-+                }
-+                else if (availableGift.MinResaleStarCount > 0)
-+                {
-+                    confirm = await _navigationService.ShowPopupAsync(new ResoldGiftsPopup(_clientService, _navigationService, availableGift, _receiverId));
-+                }
-+                else
-+                {
-+                    await _navigationService.ShowPopupAsync(new ReceivedGiftPopup(_clientService, _navigationService, availableGift.Gift));
-+                    confirm = ContentDialogResult.None;
-                 }
- 
+-                }
+-
                  confirm = await _navigationService.ShowPopupAsync(new SendGiftPopup(_clientService, _navigationService, availableGift.Gift, _receiverId, _accepted));
+             }
+             else if (e.ClickedItem is PremiumGiftPaymentOption option && _receiverId is MessageSenderUser user)
 diff --git a/Telegram/Views/Settings/SettingsProfilePage.xaml b/Telegram/Views/Settings/SettingsProfilePage.xaml
 index 78cad95f6..513b5446b 100644
 --- a/Telegram/Views/Settings/SettingsProfilePage.xaml
@@ -4836,10 +4623,10 @@ index 000000000..2c2de8778
 +bb6c017ffd87ba97fbd76b21312d01959e3a325f
 diff --git a/scripts/verify-lite.mjs b/scripts/verify-lite.mjs
 new file mode 100644
-index 000000000..3c6cec3cd
+index 000000000..5ede5998b
 --- /dev/null
 +++ b/scripts/verify-lite.mjs
-@@ -0,0 +1,114 @@
+@@ -0,0 +1,113 @@
 +#!/usr/bin/env node
 +import assert from "node:assert/strict";
 +import fs from "node:fs";
@@ -4933,8 +4720,7 @@ index 000000000..3c6cec3cd
 +  }],
 +  ["Navigation rejects Premium and Business promo surfaces", () => {
 +    const s=get("Telegram/Navigation/Services/NavigationService.cs");
-+    assert.match(s,/popup is PromoPopup or FeaturesPopup or GiftBoostsPopup\)\s*\{\s*return Task\.FromResult\(ContentDialogResult\.None\);/s);
-+    assert.match(s,/popup is BusinessFeaturesPopup\)\s*\{\s*return Task\.FromResult\(ContentDialogResult\.None\);/s);
++    assert.match(s,/popup is PromoPopup or FeaturesPopup or GiftBoostsPopup or BusinessFeaturesPopup\)\s*\{\s*return Task\.FromResult\(ModalPopupResult\.None\);/s);
 +    assert.match(s,/page == typeof\(BusinessPage\)\)\s*\{\s*return false;/s);
 +  }],
 +  ["Business and Premium purchases require availability", () => {

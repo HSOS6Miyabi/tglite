@@ -62,6 +62,108 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'CMake installation failed.' }
           choco install php nasm --yes --no-progress
           if ($LASTEXITCODE -notin @(0,3010)) { throw 'PHP/NASM installation failed.' }
+      - name: Select compatible TDLib
+        run: |
+          git -C source/Libraries/tdlib fetch --depth=1 origin ba53e6aefe05047ca11c476bfad519c5d580e7d5
+          if ($LASTEXITCODE) { throw 'TDLib fetch failed.' }
+          git -C source/Libraries/tdlib checkout --detach FETCH_HEAD
+      - uses: actions/cache@v4
+        id: xaml
+        with:
+          path: source/Libraries/winui/x64
+          key: winui-x64-7252f8cd28c72a2bfbb9afe8d6d0c2eac182cb22
+      - uses: actions/checkout@v4
+        if: steps.xaml.outputs.cache-hit != 'true'
+        with:
+          repository: UnigramDev/microsoft-ui-xaml
+          ref: 7252f8cd28c72a2bfbb9afe8d6d0c2eac182cb22
+          path: winui
+          persist-credentials: false
+      - name: Build WinUI
+        if: steps.xaml.outputs.cache-hit != 'true'
+        working-directory: source
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $WinUIRoot = Join-Path $env:GITHUB_WORKSPACE 'winui'
+          $src = Join-Path $WinUIRoot 'src'
+          $needed = @('x64')
+          $flavours = @{ x64 = @('x64fre','amd64fre') }
+          function Write-Note($message) { Write-Output $message }
+          function New-TestCertificate {
+            param([string]$PfxPath)
+          
+            $rsa = [System.Security.Cryptography.RSA]::Create(2048)
+            try {
+              $request = New-Object System.Security.Cryptography.X509Certificates.CertificateRequest("CN=WinUITest", $rsa, [System.Security.Cryptography.HashAlgorithmName]::SHA256, [System.Security.Cryptography.RSASignaturePadding]::Pkcs1)
+              $usages = New-Object System.Security.Cryptography.OidCollection
+              [void]$usages.Add((New-Object System.Security.Cryptography.Oid "1.3.6.1.5.5.7.3.3"))
+              $request.CertificateExtensions.Add((New-Object System.Security.Cryptography.X509Certificates.X509EnhancedKeyUsageExtension($usages, $false)))
+              $request.CertificateExtensions.Add((New-Object System.Security.Cryptography.X509Certificates.X509BasicConstraintsExtension($false, $false, 0, $false)))
+          
+              $certificate = $request.CreateSelfSigned([DateTimeOffset]::Now.AddDays(-1), [DateTimeOffset]::Now.AddYears(1))
+              try {
+                [System.IO.File]::WriteAllBytes($PfxPath, $certificate.Export([System.Security.Cryptography.X509Certificates.X509ContentType]::Pkcs12))
+                [System.IO.File]::WriteAllBytes([System.IO.Path]::ChangeExtension($PfxPath, ".cer"), $certificate.Export([System.Security.Cryptography.X509Certificates.X509ContentType]::Cert))
+              } finally {
+                $certificate.Dispose()
+              }
+            } finally {
+              $rsa.Dispose()
+            }
+          }
+          
+                $pfx = Join-Path $src "build\WinUITest.pfx"
+                if (-not (Test-Path -LiteralPath $pfx)) {
+                  New-TestCertificate $pfx
+                }
+          
+                $initialized = $false
+                foreach ($a in $needed) {
+                  $init = $flavours[$a][0]
+                  $bin = Join-Path $src "BuildOutput\bin\$($flavours[$a][1])"
+                  $log = Join-Path $WinUIRoot "bootstrap-$init.log"
+                  $script = Join-Path ([System.IO.Path]::GetTempPath()) "bootstrap-winui-$PID.cmd"
+          
+                  $lines = New-Object System.Collections.Generic.List[string]
+                  $lines.Add("@echo off")
+                  # init.cmd is called from its own folder, which cmd does not search with this set.
+                  $lines.Add("set NoDefaultCurrentDirectoryInExePath=")
+                  # Inherited from PowerShell 7, it stops the Windows PowerShell that init.cmd runs from loading its own modules.
+                  $lines.Add("set PSModulePath=")
+                  $lines.Add("cd /d `"$src`"")
+                  $lines.Add("(")
+                  # The whole init once - the .NET SDK, the submodules, the restore - and then only its environment.
+                  # Without PGO: its training data is not public.
+                  if (-not $initialized) {
+                    $lines.Add("  call init.cmd $init /notitle || exit /b 1")
+                  }
+                  $lines.Add("  call init.cmd $init /envonly /notitle /nopgo || exit /b 1")
+                  $lines.Add("  .tools\nuget.exe restore eng\RestoreComponentDependencies.csproj -ConfigFile nuget.config -PackagesDirectory packages -Verbosity quiet || exit /b 1")
+                  if ($a -eq "ARM64") {
+                    # The per-architecture Windows SDK package, which init.cmd does not restore; without it the link fails on urlmon.lib.
+                    $lines.Add("  .tools\nuget.exe restore packages.arm64.config -ConfigFile nuget.config -PackagesDirectory packages -Verbosity quiet || exit /b 1")
+                  }
+                  $lines.Add("  call Build.cmd mux /m /restore")
+                  $lines.Add(") > `"$log`" 2>&1")
+          
+                  [System.IO.File]::WriteAllLines($script, $lines)
+                  Write-Note "Building $init, logged to $log. From cold this takes a couple of hours."
+                  try {
+                    & cmd.exe /d /c $script
+                    if ($LASTEXITCODE) { throw 'WinUI build failed.' }
+                  } finally {
+                    Get-Content -LiteralPath $log -Tail 50
+                  }
+                  $product = Join-Path $bin 'Product'
+                  $dest = New-Item -ItemType Directory -Force -Path 'Libraries/winui/x64'
+                  Copy-Item -LiteralPath (Join-Path $product 'Microsoft.ui.xaml.dll') -Destination $dest
+                  $resources = Get-ChildItem -Path "$product/*/Microsoft.ui.xaml.dll.mui"
+                  if (!$resources) { throw 'WinUI localization resources are missing.' }
+                  foreach ($file in $resources) {
+                    $folder = New-Item -ItemType Directory -Force -Path (Join-Path $dest $file.Directory.Name)
+                    Copy-Item -LiteralPath $file.FullName -Destination $folder
+                  }
+                }
       - name: Build dependencies, publish and sign
         working-directory: source
         env:
@@ -122,7 +224,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Queue tests failed.' }
           dotnet run --project scripts/EffectDrawerTests/EffectDrawerTests.csproj --configuration Release
           if ($LASTEXITCODE -ne 0) { throw 'Effect filtering tests failed.' }
-          $common = @('Telegram.WinUI.slnx','-restore','-p:Configuration=Release','-p:Platform=x64','-p:OS=Windows_NT','-p:RestorePackagesConfig=true','-p:PreferredToolArchitecture=x64','-p:VcpkgManifestInstall=false','-nr:false','-m:2')
+          $common = @('Telegram.WinUI.slnx','-restore','-p:Configuration=Release','-p:Platform=x64','-p:OS=Windows_NT','-p:RestorePackagesConfig=true','-p:PreferredToolArchitecture=x64','-p:VcpkgManifestInstall=false','-nr:false','-m:2','-verbosity:minimal')
           & $msbuild @common '-target:Telegram_Native;Telegram_Native_Calls'
           if ($LASTEXITCODE -ne 0) { throw 'Native component compilation failed.' }
           $mrm = 'C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64\mrmsupport.dll'
@@ -131,7 +233,9 @@ jobs:
           $bundle = Get-ChildItem Telegram/AppPackages -Recurse -Filter '*.msixbundle' | Sort-Object LastWriteTime | Select-Object -Last 1
           if (-not $bundle) { throw 'MSIX bundle is missing.' }
           $signTool = 'C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64\signtool.exe'
-          & $signTool sign /fd SHA256 /f $pfxPath /p $env:PFX_PASSWORD $bundle.FullName
+          $options = @()
+          if ($env:PFX_PASSWORD) { $options = @('/p', $env:PFX_PASSWORD) }
+          & $signTool sign /fd SHA256 /f $pfxPath @options $bundle.FullName
           if ($LASTEXITCODE -ne 0) { throw 'MoeNet package signing failed.' }
           New-Item -ItemType Directory -Path ../artifacts -Force | Out-Null
           Copy-Item $bundle.FullName ../artifacts/TGLite-13.4.0.0-x64.msixbundle
