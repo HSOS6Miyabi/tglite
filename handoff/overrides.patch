@@ -2307,7 +2307,7 @@ index 4c77989a5..9fcb33120 100644
  
                      <Button x:Name="RestrictsNewChats"
 diff --git a/Telegram/Views/ChatView.xaml.cs b/Telegram/Views/ChatView.xaml.cs
-index 714a16164..9bb394586 100644
+index 714a16164..8ac6dfdb4 100644
 --- a/Telegram/Views/ChatView.xaml.cs
 +++ b/Telegram/Views/ChatView.xaml.cs
 @@ -2639,13 +2639,7 @@ namespace Telegram.Views
@@ -2350,20 +2350,18 @@ index 714a16164..9bb394586 100644
              }
              else
              {
-@@ -8252,12 +8238,7 @@ namespace Telegram.Views
+@@ -8252,9 +8238,9 @@ namespace Telegram.Views
              }
          }
  
 -        private void EmptyChatHow_Click(object sender, RoutedEventArgs e)
--        {
--            ViewModel.NavigationService.Navigate(typeof(BusinessPage));
--        }
--
--        private void HeaderScrim_SizeChanged(object sender, SizeChangedEventArgs e)
 +        private void ClipperOuter_SizeChanged(object sender, SizeChangedEventArgs e)
          {
-             UpdateHeaderScrim();
+-            ViewModel.NavigationService.Navigate(typeof(BusinessPage));
++            UpdateHeaderScrim();
          }
+ 
+         private void HeaderScrim_SizeChanged(object sender, SizeChangedEventArgs e)
 diff --git a/Telegram/Views/Popups/EditMediaPopup.xaml.cs b/Telegram/Views/Popups/EditMediaPopup.xaml.cs
 index 6539ca006..b5e82a7a9 100644
 --- a/Telegram/Views/Popups/EditMediaPopup.xaml.cs
